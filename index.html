@@ -24,7 +24,8 @@
   }
   canvas#game{display:block;width:100%;height:100%;touch-action:none;cursor:default}
 
-  /* 手机竖屏：竖版布局舞台，高度占屏幕约 60%，宽度按 600:780 自动换算 */
+  /* 手机竖屏：竖版布局舞台。宽度优先拉满屏幕（高度=宽度×1.3），
+     但最多不超过可视高度的 78%，避免在带地址栏/内置浏览器的环境里溢出 */
   body.portrait #stage{
     width:auto;
     height:min(60vh, calc(100vw * 1.3));
@@ -32,6 +33,14 @@
     aspect-ratio:600 / 780;
     border-radius:18px;
     box-shadow:0 18px 50px rgba(0,0,0,.55), 0 0 0 3px rgba(255,255,255,.09), 0 0 0 9px rgba(0,0,0,.22);
+  }
+  @media (max-width:520px){
+    body.portrait #stage{
+      height:min(calc(100vw * 1.3), 78vh);
+      height:min(calc(100vw * 1.3), 78dvh);
+      border-radius:0;
+      box-shadow:0 10px 30px rgba(0,0,0,.5);
+    }
   }
 
   .screen{position:absolute;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;padding:2.5%;
