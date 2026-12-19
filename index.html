@@ -334,6 +334,7 @@ function sfx(name){
    ========================================================== */
 let state = 'menu'; // menu | playing | paused | win | lose
 let game = makeGame();
+let drag = null; // 从卡片按住拖到草坪的拖放状态 { pointerId, sx, sy, type }
 
 function makeGame(){
   const cd = {};
@@ -1326,6 +1327,19 @@ function drawHUD(t){
   drawRoundBtn(BTN_PAUSE, 'pause', t);
   drawRoundBtn(BTN_MUTE, muted ? 'muted' : 'sound', t);
   drawRoundBtn(BTN_RESET, 'restart', t);
+
+  // 选中提示条
+  if(state === 'playing' && g.tool){
+    const txt = g.tool === 'shovel'
+      ? '铲子已选中：点击植物可铲除（Esc / 右键取消）'
+      : '已选中「' + PLANTS[g.tool].name + '」：点草坪格子种下，或按住拖过去（Esc / 右键取消）';
+    ctx.font = '800 15px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(txt).width;
+    roundRect(ctx, W / 2 - tw / 2 - 14, H - 27, tw + 28, 24, 12);
+    ctx.fillStyle = 'rgba(22,36,14,.82)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,220,120,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#fff3c4'; ctx.fillText(txt, W / 2, H - 14.5);
+  }
 }
 
 function drawRoundBtn(b, icon, t){
@@ -1442,6 +1456,11 @@ function hitCircle(p, b){
 function inRect(p, r){
   return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 }
+function inLawn(x, y){
+  return x >= LX && x <= LX + LW && y >= LY && y <= LY + LH;
+}
+function lawnCol(x){ return Math.min(COLS - 1, Math.max(0, Math.floor((x - LX) / CW))); }
+function lawnRow(y){ return Math.min(ROWS - 1, Math.max(0, Math.floor((y - LY) / CH))); }
 function cardIndexAt(p){
   if(p.y < CARD.y || p.y > CARD.y + CARD.h) return -1;
   for(let i = 0; i < ORDER.length; i++){
@@ -1450,12 +1469,13 @@ function cardIndexAt(p){
   }
   return -1;
 }
-function sunHit(p){
+function sunHit(p, rad){
+  rad = rad || 30;
   for(let i = game.suns.length - 1; i >= 0; i--){
     const s = game.suns[i];
     if(s.state === 'fly' || s.dead) continue;
     const dx = s.x - p.x, dy = s.y - p.y;
-    if(dx * dx + dy * dy < 42 * 42) return s;
+    if(dx * dx + dy * dy < rad * rad) return s;
   }
   return null;
 }
@@ -1463,51 +1483,65 @@ function sunHit(p){
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   ensureAudio();
+  if(e.button === 2 || e.button === 1){ // 右键 / 中键：取消选中
+    game.tool = null; drag = null; return;
+  }
   const p = toLogical(e);
   if(state !== 'playing') return;
   const g = game;
 
-  // 1. 收集阳光
-  const s = sunHit(p);
+  // 1. 收集阳光（命中半径按指针类型区分：鼠标小、手指稍大）
+  const s = sunHit(p, e.pointerType === 'touch' ? 38 : 30);
   if(s){ collectSun(s); return; }
 
   // 2. HUD
   if(p.y < 78){
     const ci = cardIndexAt(p);
-    if(ci >= 0){ selectCard(ci); return; }
-    if(inRect(p, SHOVEL)){ g.tool = (g.tool === 'shovel') ? null : 'shovel'; sfx('click'); return; }
+    if(ci >= 0){
+      selectCard(ci);
+      // 选中植物后可按住直接拖到草坪格子里松手种下
+      if(g.tool && g.tool !== 'shovel'){
+        drag = { pointerId: e.pointerId, sx: p.x, sy: p.y, type: g.tool };
+      }
+      return;
+    }
+    if(inRect(p, SHOVEL)){ g.tool = (g.tool === 'shovel') ? null : 'shovel'; drag = null; sfx('click'); return; }
     if(hitCircle(p, BTN_PAUSE)){ pauseGame(); return; }
     if(hitCircle(p, BTN_MUTE)){ toggleMute(); return; }
-    if(hitCircle(p, BTN_RESET)){ sfx('click'); startGame(); return; }
+    if(hitCircle(p, BTN_RESET)){ drag = null; sfx('click'); startGame(); return; }
     return;
   }
 
-  // 3. 草坪
-  if(p.x >= LX && p.x <= LX + LW && p.y >= LY && p.y <= LY + LH){
-    const col = Math.floor((p.x - LX) / CW);
-    const row = Math.floor((p.y - LY) / CH);
-    tryPlant(row, col);
-    return;
-  }
-  if(g.tool) g.tool = null;
+  // 3. 草坪：点按直接种下（按住卡片拖放的情况在 pointerup 里处理）
+  drag = null;
+  if(inLawn(p.x, p.y)) tryPlant(lawnRow(p.y), lawnCol(p.x));
 });
+
+canvas.addEventListener('pointerup', (e) => {
+  if(!drag) return;
+  const d = drag;
+  if(e.pointerId !== d.pointerId) return;
+  drag = null;
+  if(state !== 'playing') return;
+  const p = toLogical(e);
+  const moved = Math.hypot(p.x - d.sx, p.y - d.sy) > 14;
+  if(moved && inLawn(p.x, p.y)) tryPlant(lawnRow(p.y), lawnCol(p.x));
+});
+canvas.addEventListener('pointercancel', () => { drag = null; });
+canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); });
 
 canvas.addEventListener('pointermove', (e) => {
   const p = toLogical(e);
   let cur = 'default';
   if(state === 'playing'){
     const g = game;
+    // 悬停格子高亮始终跟随，拖放时格子预览不中断
+    g.hover = inLawn(p.x, p.y) ? { row: lawnRow(p.y), col: lawnCol(p.x) } : null;
     if(sunHit(p)) cur = 'pointer';
-    if(cur === 'default'){
-      if(p.y < 78){
-        if(cardIndexAt(p) >= 0 || inRect(p, SHOVEL) || hitCircle(p, BTN_PAUSE) || hitCircle(p, BTN_MUTE) || hitCircle(p, BTN_RESET)) cur = 'pointer';
-        g.hover = null;
-      } else if(p.x >= LX && p.x <= LX + LW && p.y >= LY && p.y <= LY + LH){
-        g.hover = { row: Math.floor((p.y - LY) / CH), col: Math.floor((p.x - LX) / CW) };
-        cur = 'pointer';
-      } else {
-        g.hover = null;
-      }
+    else if(p.y < 78){
+      if(cardIndexAt(p) >= 0 || inRect(p, SHOVEL) || hitCircle(p, BTN_PAUSE) || hitCircle(p, BTN_MUTE) || hitCircle(p, BTN_RESET)) cur = 'pointer';
+    } else if(g.hover){
+      cur = 'pointer';
     }
   } else {
     game.hover = null;
@@ -1524,7 +1558,7 @@ window.addEventListener('keydown', (e) => {
   if(state === 'playing'){
     if(e.key >= '1' && e.key <= '6') selectCard(parseInt(e.key, 10) - 1);
     else if(e.key === 'x' || e.key === 'X'){ game.tool = game.tool === 'shovel' ? null : 'shovel'; sfx('click'); }
-    else if(e.key === 'Escape') game.tool = null;
+    else if(e.key === 'Escape'){ game.tool = null; drag = null; }
     else if(e.key === ' ' || e.key === 'p' || e.key === 'P') pauseGame();
   } else if(state === 'paused'){
     if(e.key === ' ' || e.key === 'p' || e.key === 'P' || e.key === 'Escape') resumeGame();
