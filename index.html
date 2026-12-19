@@ -295,6 +295,8 @@ function ensureAudio(){
       src.connect(AC.destination); src.start(0);
     } catch(e){}
   }
+  // 页面任意首次手势解锁后即开始播放背景音乐（菜单/对局/暂停态）
+  if(AC && !bgm.playing && (state === 'playing' || state === 'menu' || state === 'paused')) startBgm();
 }
 function outNode(){ return master || (AC ? AC.destination : null); }
 function tone(freq, dur, opt){
@@ -352,6 +354,154 @@ function sfx(name){
 }
 
 /* ==========================================================
+   2.5 背景音乐：原创草坪风小曲（WebAudio 实时合成，16 小节循环）
+   说明：旋律为原创编写，仅用正弦/三角波等合成音色，不含任何原版音频素材
+   ========================================================== */
+const BGM_BPM = 112;
+const BGM_STEP = 60 / BGM_BPM / 2; // 一个八分音符的时长
+const BGM_STEPS = 128;             // 16 小节 × 每小节 8 个八分步
+const bgm = { gain: null, step: 0, nextTime: 0, timer: null, playing: false };
+
+// 每小节和弦：[贝斯根音, 和弦内音1, 和音2, 和音3]（MIDI 音高）
+// 走向：C Am F G | C Am Dm G | F G C Am | F G C G
+const BGM_CHORDS = [
+  [48,60,64,67],[45,57,60,64],[53,57,60,65],[55,59,62,67],[48,60,64,67],[45,57,60,64],[50,57,62,65],[55,59,62,67],
+  [53,57,60,65],[55,59,62,67],[48,60,64,67],[45,57,60,64],[53,57,60,65],[55,59,62,67],[48,60,64,67],[55,59,62,67]
+];
+// 主旋律（木琴）：每小节 8 个八分步，0 为休止
+const BGM_MELODY = [
+  76,0,76,0, 74,0,72,0,
+  69,0,72,0, 76,0,74,0,
+  77,0,76,0, 72,0,69,0,
+  67,0,71,0, 74,0,79,0,
+  76,0,79,0, 76,0,72,0,
+  69,72,76,72, 69,0,67,0,
+  74,0,72,0, 69,0,65,0,
+  67,69,71,0, 74,0,0,0,
+  81,0,79,0, 77,0,72,0,
+  74,0,76,0, 79,0,74,0,
+  76,0,72,0, 76,0,79,0,
+  81,0,79,0, 76,0,72,0,
+  77,0,81,0, 79,0,77,0,
+  76,0,79,0, 83,0,79,0,
+  79,0,76,0, 72,0,76,0,
+  74,0,71,0, 67,0,0,0
+];
+
+function bgmPluck(midi, t0, dur, vol, bright){
+  if(!AC || muted || !bgm.gain || !master) return;
+  try {
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const o1 = AC.createOscillator(), g1 = AC.createGain();
+    o1.type = 'sine'; o1.frequency.value = f;
+    g1.gain.setValueAtTime(0.0001, t0);
+    g1.gain.exponentialRampToValueAtTime(vol, t0 + 0.006);
+    g1.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o1.connect(g1); g1.connect(bgm.gain);
+    o1.start(t0); o1.stop(t0 + dur + 0.03);
+    if(bright){ // 木琴泛音
+      const o2 = AC.createOscillator(), g2 = AC.createGain();
+      o2.type = 'sine'; o2.frequency.value = f * 4;
+      g2.gain.setValueAtTime(0.0001, t0);
+      g2.gain.exponentialRampToValueAtTime(vol * 0.28, t0 + 0.004);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + dur * 0.35);
+      o2.connect(g2); g2.connect(bgm.gain);
+      o2.start(t0); o2.stop(t0 + dur * 0.4 + 0.03);
+    }
+  } catch(e){}
+}
+function bgmBass(midi, t0, dur, vol){
+  if(!AC || muted || !bgm.gain || !master) return;
+  try {
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const o = AC.createOscillator(), g = AC.createGain(), lp = AC.createBiquadFilter();
+    o.type = 'triangle'; o.frequency.value = f;
+    lp.type = 'lowpass'; lp.frequency.value = 520;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(lp); lp.connect(g); g.connect(bgm.gain);
+    o.start(t0); o.stop(t0 + dur + 0.04);
+  } catch(e){}
+}
+function bgmDrum(kind, t0){
+  if(!AC || muted || !bgm.gain || !master) return;
+  try {
+    if(kind === 'kick'){
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(150, t0);
+      o.frequency.exponentialRampToValueAtTime(48, t0 + 0.11);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.16, t0 + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.13);
+      o.connect(g); g.connect(bgm.gain);
+      o.start(t0); o.stop(t0 + 0.16);
+    } else {
+      const dur = kind === 'snare' ? 0.07 : 0.03;
+      const vol = kind === 'snare' ? 0.05 : 0.02;
+      const len = Math.max(1, Math.floor(AC.sampleRate * dur));
+      const buf = AC.createBuffer(1, len, AC.sampleRate);
+      const d = buf.getChannelData(0);
+      for(let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = AC.createBufferSource(); src.buffer = buf;
+      const f = AC.createBiquadFilter();
+      f.type = kind === 'snare' ? 'bandpass' : 'highpass';
+      f.frequency.value = kind === 'snare' ? 1900 : 6500;
+      const g = AC.createGain();
+      g.gain.setValueAtTime(vol, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(f); f.connect(g); g.connect(bgm.gain);
+      src.start(t0);
+    }
+  } catch(e){}
+}
+function bgmScheduleStep(step, t0){
+  if(!AC || !bgm.gain || muted) return; // 静音时只走时钟不出声
+  const bar = Math.floor(step / 8), beat = step % 8;
+  const ch = BGM_CHORDS[bar];
+  const mel = BGM_MELODY[step];
+  // 主旋律（木琴）
+  if(mel) bgmPluck(mel, t0, BGM_STEP * 1.9, 0.105, true);
+  // 贝斯：根音-根音-五度-根音
+  if(beat === 0 || beat === 2 || beat === 6) bgmBass(ch[0], t0, BGM_STEP * 1.6, 0.20);
+  else if(beat === 4) bgmBass(ch[0] + 7, t0, BGM_STEP * 1.5, 0.17);
+  // 反拍和弦（轻扫弦）
+  if(beat % 2 === 1){
+    bgmPluck(ch[1], t0, 0.16, 0.034, false);
+    bgmPluck(ch[2], t0 + 0.012, 0.16, 0.031, false);
+    bgmPluck(ch[3], t0 + 0.024, 0.16, 0.031, false);
+  }
+  // 鼓点
+  if(beat === 0 || beat === 4) bgmDrum('kick', t0);
+  if(beat === 2 || beat === 6) bgmDrum('snare', t0);
+  bgmDrum('hat', t0);
+}
+function bgmTick(){
+  if(!AC || !bgm.playing) return;
+  if(bgm.nextTime < AC.currentTime) bgm.nextTime = AC.currentTime + 0.05; // 后台节流后追平
+  while(bgm.nextTime < AC.currentTime + 0.28){
+    bgmScheduleStep(bgm.step, bgm.nextTime);
+    bgm.step = (bgm.step + 1) % BGM_STEPS;
+    bgm.nextTime += BGM_STEP;
+  }
+}
+function startBgm(){
+  if(!AC || bgm.playing) return;
+  if(!bgm.gain){
+    try { bgm.gain = AC.createGain(); bgm.gain.gain.value = 0.8; bgm.gain.connect(master); } catch(e){ return; }
+  }
+  bgm.step = 0; bgm.nextTime = AC.currentTime + 0.1; bgm.playing = true;
+  if(bgm.timer) clearInterval(bgm.timer);
+  bgm.timer = setInterval(bgmTick, 55);
+  bgmTick();
+}
+function stopBgm(){
+  if(bgm.timer){ clearInterval(bgm.timer); bgm.timer = null; }
+  bgm.playing = false;
+}
+
+/* ==========================================================
    3. 状态与数据模型
    ========================================================== */
 let state = 'menu'; // menu | playing | paused | win | lose
@@ -398,12 +548,14 @@ function startGame(){
   game = makeGame();
   state = 'playing';
   showScreen(null);
+  if(!bgm.playing) startBgm();
   sfx('plant');
   last = performance.now();
 }
 function goHome(){
   game = makeGame();
   state = 'menu';
+  if(!bgm.playing) startBgm();
   refreshRecordText();
   showScreen('start');
 }
@@ -415,11 +567,13 @@ function pauseGame(){
 function resumeGame(){
   if(state !== 'paused') return;
   state = 'playing';
+  if(!bgm.playing) startBgm();
   showScreen(null);
   last = performance.now();
 }
 function winGame(){
   state = 'win';
+  stopBgm();
   const rec = loadRecord();
   const isNew = !rec.best || game.time < rec.best;
   if(isNew) rec.best = game.time;
@@ -432,6 +586,7 @@ function winGame(){
 }
 function loseGame(){
   state = 'lose';
+  stopBgm();
   document.getElementById('loseStats').textContent = '坚持到第 ' + Math.min(game.wave, TOTAL_WAVES) + ' 波 · 消灭僵尸 ' + game.kills + ' 只';
   showScreen('lose');
   sfx('lose');
@@ -1590,7 +1745,8 @@ window.addEventListener('keydown', (e) => {
   }
 });
 document.addEventListener('visibilitychange', () => {
-  if(document.hidden) pauseGame();
+  if(document.hidden){ pauseGame(); stopBgm(); }
+  else if(AC && !muted && (state === 'playing' || state === 'menu' || state === 'paused')) startBgm();
 });
 
 // 首次任意手势都尝试解锁/恢复音频（覆盖 iOS Safari、微信/豆包内置浏览器等）
@@ -1711,6 +1867,7 @@ requestAnimationFrame(loop);
 window.__pvz = {
   get state(){ return state; },
   get game(){ return game; },
+  get bgm(){ return bgm; },
   startGame, pauseGame, resumeGame, goHome,
   _update: update, _tryPlant: tryPlant, _collectSun: collectSun, _selectCard: selectCard
 };
